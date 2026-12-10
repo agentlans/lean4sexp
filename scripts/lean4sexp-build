@@ -2,7 +2,7 @@
 # Build lean4sexp with a given Lean toolchain and print the path of the binary.
 #
 #   scripts/lean4sexp-build TOOLCHAIN          e.g. leanprover/lean4:v4.37.0-rc2
-#   scripts/lean4sexp-build path/to/lean-toolchain
+#   scripts/lean4sexp-build path/to/lean-toolchain   (or a project directory)
 #
 # A binary can only read .olean files written by the exact Lean version it was
 # built with, so every target toolchain needs its own build. The repository's
@@ -16,7 +16,22 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ $# -eq 1 ] || { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 tc="$1"
-[ -f "$tc" ] && tc="$(tr -d '[:space:]' < "$tc")"
+# A directory (e.g. a project or one of its subdirectories): use the nearest
+# lean-toolchain file at or above it.
+if [ -d "$tc" ]; then
+  d="$(cd "$tc" && pwd)"
+  while [ ! -f "$d/lean-toolchain" ] && [ "$d" != / ]; do d="$(dirname "$d")"; done
+  [ -f "$d/lean-toolchain" ] || { echo "error: no lean-toolchain file at or above $1" >&2; exit 2; }
+  tc="$d/lean-toolchain"
+fi
+if [ -f "$tc" ]; then
+  tc="$(tr -d '[:space:]' < "$tc")"
+else
+  case "$tc" in
+    /*|./*|../*|~*) echo "error: no such file or directory: $tc" >&2; exit 2 ;;
+  esac
+fi
+[ -n "$tc" ] || { echo "error: empty toolchain (from $1)" >&2; exit 2; }
 # elan accepts `v4.x.y` / `4.x.y` as shorthands for leanprover/lean4:v4.x.y
 case "$tc" in
   *:*) ;;

@@ -98,6 +98,15 @@ partial def SExp.pretty (e : SExp) (indent width : Nat) (out : String) : String 
 
 /-! ## Escaping -/
 
+/-- `n` as exactly `w` lowercase hex digits. -/
+def hexPad (n w : Nat) : String :=
+  let h := String.ofList (Nat.toDigits 16 n)
+  String.ofList (List.replicate (w - h.length) '0') ++ h
+
+/-- Print `s` as a string literal that Racket's (and most Lisps') reader reads
+back as `s`. Control characters and other non-printing code points are written
+as `\uXXXX` / `\UXXXXXXXX` (fixed width, so a following hex digit is not
+absorbed into the escape). -/
 def quote (s : String) : String := Id.run do
   let mut r := "\""
   for c in s.toList do
@@ -107,24 +116,46 @@ def quote (s : String) : String := Id.run do
       | '\n' => r ++ "\\n"
       | '\t' => r ++ "\\t"
       | '\r' => r ++ "\\r"
-      | c => r.push c
+      | c =>
+        let n := c.toNat
+        if n < 0x20 || (0x7F ≤ n && n < 0xA0) || n == 0x2028 || n == 0x2029 || n == 0xFEFF then
+          r ++ "\\u" ++ hexPad n 4
+        else r.push c
   return r.push '"'
 
+/-- Characters Racket's `char-whitespace?` accepts (all of them delimit symbols). -/
+def isRacketWhitespace (c : Char) : Bool :=
+  let n := c.toNat
+  (0x09 ≤ n && n ≤ 0x0D) || n == 0x20 || n == 0x85 || n == 0xA0 || n == 0x1680 ||
+  (0x2000 ≤ n && n ≤ 0x200A) || n == 0x2028 || n == 0x2029 || n == 0x202F ||
+  n == 0x205F || n == 0x3000
+
+/-- Characters that end a symbol or have special meaning inside one for the
+Racket reader: whitespace, brackets, `"`, `;`, the quote-like characters
+`'` `` ` `` `,`, the symbol escapes `|` `\`, plus other control characters. -/
 def isDelim (c : Char) : Bool :=
-  c.isWhitespace || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' ||
-  c == '"' || c == ';' || c == '|' || c == '\\' || c == ',' || c == '`'
+  isRacketWhitespace c || c.toNat < 0x20 || c.toNat == 0x7F ||
+  c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' ||
+  c == '"' || c == ';' || c == '|' || c == '\\' || c == ',' || c == '`' || c == '\''
 
 /-- Print `s` as a symbol, using `|...|` quoting when it would not read back
-as a plain symbol. -/
+as a plain symbol (in Racket: it contains a delimiter, starts with `#`, or
+could be read as a number or as the dot of a dotted pair).
+
+Inside `|...|` Racket takes every character literally (including `\`), so a
+`|` in `s` is written by closing the bars, emitting `\|` and reopening them. -/
 def sym (s : String) : String :=
   let cs := s.toList
   let bad := match cs with
     | [] => true
-    | c :: _ => c == '\'' || c == '#' || c.isDigit || cs.any isDelim
+    | [c] => c == '.' || c == '#' || c.isDigit || isDelim c
+    -- Anything starting with a digit, `+`, `-` or `.` may be a number
+    -- (`1e3`, `+i`, `-inf.0`, `.5`, …); quoting is harmless for the rest.
+    | c :: _ => c == '#' || c.isDigit || c == '+' || c == '-' || c == '.' || cs.any isDelim
   if !bad then s else Id.run do
     let mut r := "|"
     for c in cs do
-      r := if c == '|' || c == '\\' then (r.push '\\').push c else r.push c
+      r := if c == '|' then r ++ "|\\||" else r.push c
     return r.push '|'
 
 /-! ## Configuration -/
@@ -225,7 +256,7 @@ partial def toAst (ctx : Ctx) (inNull : Bool) (groupHasTree : Bool) :
     if !inNull then none
     else if v == "," || v == ";" then none
     else if isPunct v && groupHasTree then none
-    else some (.leaf (":" ++ sym v |>.replace ":|" "|:"))
+    else some (.leaf (sym (":" ++ v)))
   | .ident _ _ val _ =>
     if val.isAnonymous then none else some (.leaf (sym val.toString))
   | stx@(.node _ k args) =>

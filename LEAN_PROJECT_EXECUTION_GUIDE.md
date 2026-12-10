@@ -139,10 +139,11 @@ scripts/lean4sexp-build ~/mathlib4/lean-toolchain          # [any] reads the too
 ```
 
 * The toolchain argument can be a full name (`leanprover/lean4:v4.37.0-rc2`), a short form
-  (`v4.37.0-rc2` or `4.37.0-rc2`), or the path of a `lean-toolchain` file.
+  (`v4.37.0-rc2` or `4.37.0-rc2`), the path of a `lean-toolchain` file, or a directory (the
+  nearest `lean-toolchain` at or above it is used).
 * Binaries for toolchains other than the repository's own are built from a copy of the sources in
   `${LEAN4SEXP_CACHE:-${XDG_CACHE_HOME:-~/.cache}/lean4sexp}/<toolchain>/`.
-* Lake rebuilds only when `Main.lean`, `lakefile.toml` or the toolchain changes (about 3–8 s).
+* Lake rebuilds only when `Main.lean`, `lakefile.toml` or the toolchain changes.
 * Build output goes to stderr and stdout contains only the binary's path, so
   `BIN=$(scripts/lean4sexp-build …)` works.
 * **Warning:** do not rebuild a binary while it is in use, for example during a corpus run with
@@ -541,7 +542,6 @@ How the modes compare:
 | Plugins and dynlibs | No | No | Yes |
 | Toolchain check | Own `Init` only | Lean installation checked | Workspace toolchain checked |
 | Needs the project built | No | Yes | Yes |
-| Cost per file | About 0.1 s | Import (about 0.1–1.5 s) | Lake (about 0.5–1 s) plus import |
 
 ---
 
@@ -612,16 +612,12 @@ elan show                      # [any] installed toolchains and the active overr
 
 ### 14.3 Performance
 
-Measured on Linux with 24 cores, an NVMe disk and a USB disk:
-
-* `--lake` adds about 0.5–1 s per file, for one `lake setup-file` process (Lake caches the
-  lakefile configuration). Importing a Mathlib file's dependencies takes 0.1–0.2 s with a warm
-  page cache, and parsing takes milliseconds.
-* Within **one** process, importing a *different* set of modules for each further file is much
-  slower: about 1 s instead of 0.15 s in a test with 12 Mathlib files, because `.olean` files
-  that are already mapped are not reused. For many files, run **one process per file, in
-  parallel** (`tests/corpus.sh`, `xargs -P`). Consecutive files with identical imports share one
-  import.
+* `--lake` runs one `lake setup-file` process per file (Lake caches the lakefile configuration)
+  before importing the file's dependencies; parsing itself is cheap.
+* Within **one** process, importing a *different* set of modules for each further file is slow,
+  because `.olean` files that are already mapped are not reused. For many files, run **one
+  process per file, in parallel** (`tests/corpus.sh`, `xargs -P`). Consecutive files with
+  identical imports share one import.
 * The wrapper's `--env` option (or `lake env … --imports=file`) avoids the per-file Lake call.
   Use it for large batches when package options and plugins do not matter.
 
@@ -645,7 +641,7 @@ Measured on Linux with 24 cores, an NVMe disk and a USB disk:
     `notation "Ω[" S "⁄" R "]" => KaehlerDifferential R S` after `def KaehlerDifferential …`),
     and `open NS` of a namespace that only the file's own declarations create.
 
-  Later uses then fail to parse. This affects 8 of 8,769 Mathlib files (section 16). The same
+  Later uses then fail to parse. Section 16 lists the Mathlib files affected. The same
   syntax works when it comes from an *imported* module.
 * **Library syntax commands unknown to lean4sexp** need `--ext-cmd`. Only `notation3` and
   `scoped[NS]` (Mathlib) are built in.
@@ -675,11 +671,11 @@ v4.36.0 and v4.37.0-rc2.
 | # | Target | Lean | Configuration | Result |
 |---|---|---|---|---|
 | A1 | `mathlib4` checkout (commit 4ff82958b7, built, `lakefile.lean`, 8 dependencies) | v4.37.0-rc2 (the default binary is v4.36.0) | The wrapper built a v4.37.0-rc2 binary automatically. `--print-env`: 186 transitive imports via Lake, module system, Mathlib's options | `Mathlib/Order/Basic.lean`, `Order/Filter/Defs.lean`, `Order/Filter/FilterProduct.lean`: exit status 0 |
-| A2 | All of `mathlib4/Mathlib` with `--lake` | v4.37.0-rc2 | `tests/corpus.sh … 16 -- --lake=…`: 16 processes, 1,113 s wall time | **8,761 of 8,769 files without parse errors; 0 environment errors** (every file's imports resolved through Lake). The 8 failures are parser limitations, not environment problems; see below |
+| A2 | All of `mathlib4/Mathlib` with `--lake` | v4.37.0-rc2 | `tests/corpus.sh … 16 -- --lake=…` | **No environment errors** (every file's imports resolved through Lake). The files with parse errors fail because of parser limitations, not environment problems; see below |
 | A3 | Mathlib v4.36.0 as a *dependency* (`.lake/packages/mathlib/Mathlib/Order/Basic.lean` of an existing v4.36.0 project) | v4.36.0 | Workspace found through the `.lake/packages` rule | Exit status 0; 274 commands; 181 transitive imports |
 | A4 | v4.36.0 binary run on the v4.37.0-rc2 Mathlib | Mismatch | `--lake`, `lake env … --imports=file`, `--imports=init` | `--lake` and `file`: exit status 2 with "toolchain mismatch" or "not the one this binary was built with". `init`: a note, and its own `Init` is used. (Before this work: a silent fallback to an empty environment and wrong parse trees) |
 
-The 8 Mathlib files with parse errors (A2), by cause:
+The Mathlib files with parse errors (A2), by cause:
 
 * **Syntax defined by ordinary declarations in the same file and used there:**
   `Data/Finsupp/Notation.lean` (`fun₀`), `Tactic/TFAE.lean`, `Tactic/Have.lean`,
@@ -696,7 +692,7 @@ The 8 Mathlib files with parse errors (A2), by cause:
 
 | # | Target | Lean | Configuration | Result |
 |---|---|---|---|---|
-| B1 | `tests/projects/MathlibUser` (independent project, `require mathlib` v4.36.0, 9 packages, its own `leanOptions`) | v4.36.0 | Wrapper (`--lake`) and `--env` | 3 files, including a `module` file: exit status 0. Parsed `∑ x ∈ s`, `‖x‖`, `𝓝[s] x` (`scoped[Topology]` with `open`), and an in-file `notation3` used in the same file and in another module |
+| B1 | `tests/projects/MathlibUser` (independent project, `require mathlib` v4.36.0, 9 packages, its own `leanOptions`) | v4.36.0 | Wrapper (`--lake`) and `--env` | The project's files, including a `module` file: exit status 0. Parsed `∑ x ∈ s`, `‖x‖`, `𝓝[s] x` (`scoped[Topology]` with `open`), and an in-file `notation3` used in the same file and in another module |
 | B2 | `MathlibUser/Modular.lean` without the import that provides `ℝ` notation | v4.36.0 | `--lake` | `ℝ` is parsed as an identifier, and `lake build` reports "Unknown identifier ℝ": the same behaviour as Lean |
 
 ### 16.3 Scenario C: projects with other dependencies
@@ -711,11 +707,11 @@ The 8 Mathlib files with parse errors (A2), by cause:
 
 ### 16.4 Regression suites
 
-* `tests/run_tests.sh`: 28 of 28 checks pass (parser behaviour unchanged).
-* `tests/projects/run_project_tests.sh`, with `MATHLIB_REPO` set and MathlibUser set up: 52 of
-  52 checks pass.
-* `tests/corpus.sh` on the Lean v4.36.0 toolchain sources: 2,585 of 2,591 files parse without
-  errors (see [`README.md`](README.md#9-tests)).
+* `tests/run_tests.sh`: all checks pass (parser behaviour unchanged).
+* `tests/projects/run_project_tests.sh`, with `MATHLIB_REPO` set and MathlibUser set up: all
+  checks pass.
+* `tests/corpus.sh` on the Lean v4.36.0 toolchain sources: only the known failures listed in
+  [`README.md`](README.md#8-tests) have parse errors.
 
 ### 16.5 Reproducing the results
 

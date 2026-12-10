@@ -17,9 +17,8 @@ with their own dependencies), see
 5. [Output example](#5-output-example)
 6. [Parsing files of other projects](#6-parsing-files-of-other-projects)
 7. [Limitations](#7-limitations)
-8. [Performance](#8-performance)
-9. [Tests](#9-tests)
-10. [Repository files](#10-repository-files)
+8. [Tests](#8-tests)
+9. [Repository files](#9-repository-files)
 
 ## 1. Approach
 
@@ -36,7 +35,7 @@ with their own dependencies), see
 
   | Mode | Environment | Use it for |
   |---|---|---|
-  | `--imports=init` (default) | `Init` only (about 60 ms, memory-mapped `.olean` files): all core notation such as `+`, `∧`, `[a, b]`, `s!"…"`, `∃`, and all built-in term, tactic and command syntax | files that use only core Lean |
+  | `--imports=init` (default) | `Init` only: all core notation such as `+`, `∧`, `[a, b]`, `s!"…"`, `∃`, and all built-in term, tactic and command syntax | files that use only core Lean |
   | `--imports=none` | only the parsers compiled into the binary | fastest; no `Init` notation |
   | `--imports=file` | the file's real imports, found on `LEAN_PATH` | files that import `Lean`, `Std`, Mathlib, …, run through `lake env` |
   | `--lake` | the file's environment exactly as its Lake project defines it | files of any Lake project (see section 6) |
@@ -72,10 +71,10 @@ curl https://elan.lean-lang.org/elan-init.sh -sSf | sh   # only if elan is not i
 git clone https://github.com/agentlans/lean4sexp.git
 cd lean4sexp
 lake build                                               # produces .lake/build/bin/lean4sexp
-tests/run_tests.sh                                       # expected: passed: 28, failed: 0
+tests/run_tests.sh                                       # expected: failed: 0
 ```
 
-The build takes a few seconds. The binary is about 240 MB because it is statically linked with
+The binary is about 240 MB because it is statically linked with
 Lean.
 
 **Other Lean versions.** Lean's parser API is internal and changes between releases, and a binary
@@ -144,7 +143,7 @@ cd ~/my-project && lake env ~/lean4sexp/.lake/build/bin/lean4sexp --imports=file
 |---|---|
 | syntax node | `(Kind child…)`. `Kind` is the node kind without the `Lean.Parser.` prefix: `Command.declaration`, `Term.app`, `Tactic.simp`, or `term_+_` for notation |
 | null node (optional, many or sepBy group) | `[a b …]` (`(list a b …)` with `--strict`) |
-| identifier | bare symbol such as `Nat.add`; quoted as `\|…\|` when needed |
+| identifier | bare symbol such as `Nat.add`; quoted as `\|…\|` when it contains a delimiter (whitespace, brackets, `"` `;` `'` `` ` `` `,` `\|` `\`), starts with `#`, or could read as a number or `.` (starts with a digit, `+`, `-` or `.`), e.g. `\|succ_pos'\|`. The output can be read with Racket's `read` |
 | number or string literal | `42`, `"text"` (decoded) |
 | character, scientific or name literal | `(char "'a'")`, `(scientific "1.5e3")`, ``(name "`Foo")`` |
 | kept keyword token (AST mode) | `:only`, `:←`, `:mut` |
@@ -291,33 +290,9 @@ toolchain selection, dependency handling and troubleshooting in detail.
   default build). Tree shapes can differ slightly between Lean versions, so compare outputs only
   from the same toolchain.
 
-## 8. Performance
+## 8. Tests
 
-Measured with `--time` and `/usr/bin/time` on Linux (24 cores, Lean 4.36.0), one process per
-file:
-
-| Input | Mode | Wall time | Max RSS |
-|---|---|---|---|
-| `tests/basic.lean` (57 lines) | default (`init`) | 0.24 s (import 63 ms, parse and in-file extensions 46 ms) | 465 MB |
-| `tests/basic.lean` | `--no-ext` | 0.16 s | 457 MB |
-| `tests/basic.lean` | `--imports=none` | 0.03 s | 92 MB |
-| `Std/Data/DTreeMap/Internal/Lemmas.lean` (10,909 lines, 2,037 commands) | `--imports=file` | 0.43 s (parse 259 ms) | 216 MB |
-| `Std/Data/Internal/List/Associative.lean` (10,382 lines, 1,331 commands) | `--imports=file` | 0.38 s (parse 237 ms) | 183 MB |
-| `tests/uses_lean.lean` (`import Lean`) | `--imports=file` | 0.56 s (import 290 ms) | 1.57 GB |
-
-* Most of the RSS is memory-mapped `.olean` files, shared with the page cache, not allocated
-  heap.
-* Parsing runs at about 40,000 lines per second on large files. Startup is dominated by
-  importing `Init` (about 60 ms) and locating the Lean installation.
-* Whole toolchain corpus (`tests/corpus.sh`, 2,591 files, 16 parallel processes,
-  `--imports=file`): about 50 s wall time.
-* Running in-file syntax extensions costs a few milliseconds per `notation` or `macro`.
-* For `--lake` timings (Mathlib), see section 14 of the
-  [execution guide](LEAN_PROJECT_EXECUTION_GUIDE.md#14-troubleshooting-and-performance).
-
-## 9. Tests
-
-**`tests/run_tests.sh`** runs 28 checks; all pass.
+**`tests/run_tests.sh`** runs the regression checks:
 
 * **Golden outputs** (`tests/cases/NN_*.lean` compared with `.expected`, in `--compact` mode).
   Each expected output was reviewed by hand:
@@ -350,19 +325,19 @@ file:
 * **Structural assertions.** In-file and scoped notation are used by later commands, custom
   syntax categories work, and `--cst`, `--pos` and `--strict` produce the documented forms.
 
-**`tests/corpus.sh`** parses a whole source tree. On the Lean v4.36.0 toolchain sources (`Init`,
-`Std`, `Lean`, `Lake`), **2,585 of 2,591 files parse without errors**. The 6 failures are the
-bootstrapping and parser-by-`def` cases described in section 7: `Init/Tactics.lean`,
-`Init/Notation.lean`, `Lean/Parser/Term/Basic.lean`, `Lean/Elab/Deriving/Util.lean`,
-`Lean/Server/Rpc/Deriving.lean` and `Lean/Elab/DocString/Builtin/Scopes.lean`. "Without errors"
-means the parser reported no errors. The trees were spot-checked, not compared against Lean.
+**`tests/corpus.sh`** parses a whole source tree (default: the Lean toolchain sources: `Init`,
+`Std`, `Lean`, `Lake`) and lists the files with parse errors. On the toolchain sources, the known
+failures are the bootstrapping and parser-by-`def` cases described in section 7:
+`Init/Tactics.lean`, `Init/Notation.lean`, `Lean/Parser/Term/Basic.lean`,
+`Lean/Elab/Deriving/Util.lean`, `Lean/Server/Rpc/Deriving.lean` and
+`Lean/Elab/DocString/Builtin/Scopes.lean`. "Without errors" means the parser reported no errors.
+The trees were spot-checked, not compared against Lean.
 
-**`tests/projects/run_project_tests.sh`** checks parsing in other projects' environments (52
-checks, including all of Mathlib's environment handling). Its results, and a run over all
-8,769 Mathlib files, are in section 16 of the
+**`tests/projects/run_project_tests.sh`** checks parsing in other projects' environments,
+including Mathlib's environment handling. Its results are in section 16 of the
 [execution guide](LEAN_PROJECT_EXECUTION_GUIDE.md#16-verification-results).
 
-## 10. Repository files
+## 9. Repository files
 
 | File | Purpose |
 |---|---|
