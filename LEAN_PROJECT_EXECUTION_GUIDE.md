@@ -1,3 +1,4 @@
+
 # Running lean4sexp on Lean projects: toolchains, Lake, dependencies and parser environments
 
 This guide explains how to run the `lean4sexp` parser (see [`README.md`](README.md)) on `.lean`
@@ -45,7 +46,7 @@ Paths such as `~/mathlib4` and `~/myproj` are examples; replace them with your o
 1. Build the parser once, for its own toolchain (Lean v4.36.0):
 
    ```bash
-   cd /path/to/Lean4Parser && lake build                        # [any]
+   cd /path/to/lean4sexp && lake build                        # [any]
    ```
 
 2. Build the target project, so that its compiled `.olean` files exist (details in section 5):
@@ -58,8 +59,8 @@ Paths such as `~/mathlib4` and `~/myproj` are examples; replace them with your o
 3. Run the wrapper on one or more files of that project:
 
    ```bash
-   /path/to/Lean4Parser/scripts/lean4sexp-project ~/mathlib4/Mathlib/Order/Basic.lean   # [any]
-   /path/to/Lean4Parser/scripts/lean4sexp-project ~/myproj/Myproj/Foo.lean ~/myproj/Myproj/Bar.lean
+   /path/to/lean4sexp/scripts/lean4sexp-project ~/mathlib4/Mathlib/Order/Basic.lean   # [any]
+   /path/to/lean4sexp/scripts/lean4sexp-project ~/myproj/Myproj/Foo.lean ~/myproj/Myproj/Bar.lean
    ```
 
 The wrapper finds each file's project, builds or reuses a lean4sexp binary for that project's
@@ -122,7 +123,7 @@ everything the file imports. Section 12 explains how lean4sexp builds it.
 The repository's `lean-toolchain` is `leanprover/lean4:v4.36.0`.
 
 ```bash
-cd /path/to/Lean4Parser          # [any]
+cd /path/to/lean4sexp          # [any]
 lake build                        # produces .lake/build/bin/lean4sexp
 tests/run_tests.sh                # expected: passed: 28, failed: 0
 ```
