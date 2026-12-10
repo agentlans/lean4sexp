@@ -1,0 +1,10 @@
+name = "lean4sexp"
+version = "0.1.0"
+defaultTargets = ["lean4sexp"]
+
+[[lean_exe]]
+name = "lean4sexp"
+root = "Main"
+# Needed so that `syntax`/`notation`/`macro` commands found in the parsed file
+# (and parser extensions from imported modules) can be evaluated.
+supportInterpreter = true

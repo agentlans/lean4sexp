@@ -1,0 +1,2 @@
+(module "06_match.lean"
+  (Command.declaration (Command.definition (Command.declId isZero) (Command.optDeclSig [(Term.typeSpec (Term.arrow Nat Bool))]) (Command.declValEqns (Term.matchAltsWhereDecls (Term.matchAlts [(Term.matchAlt [[0]] true) (Term.matchAlt [[(term_+_ (Term.hole) 1)]] false)]))))))

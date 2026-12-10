@@ -1,0 +1,16 @@
+# An independent project that depends on Mathlib (and through it on batteries,
+# aesop, Qq, ProofWidgets, plausible, ...). Mathlib's leanOptions do not apply
+# to this package; its own options are below.
+name = "MathlibUser"
+defaultTargets = ["MathlibUser"]
+
+[leanOptions]
+autoImplicit = false
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.36.0"
+
+[[lean_lib]]
+name = "MathlibUser"

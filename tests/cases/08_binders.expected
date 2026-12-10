@@ -1,0 +1,2 @@
+(module "08_binders.lean"
+  (Command.declaration (Command.definition (Command.declId h) (Command.optDeclSig [(Term.implicitBinder [α] [(Term.type)]) (Term.instBinder (Term.app Inhabited [α])) (Term.explicitBinder [x] [α]) (Term.strictImplicitBinder [y] [α])] [(Term.typeSpec α)]) (Command.declValSimple x))))

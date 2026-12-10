@@ -1,0 +1,2 @@
+(module "10_precedence.lean"
+  (Command.declaration (Command.definition (Command.declId p) (Command.declValSimple (term_-_ (term_+_ 1 (term_*_ 2 3)) 4)))))

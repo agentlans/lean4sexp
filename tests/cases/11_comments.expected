@@ -1,0 +1,6 @@
+(module "11_comments.lean"
+  (comment @1:0 "-- line")
+  (comment @2:0 "/- block /- nested -/ -/")
+  (Command.declaration (Command.definition (Command.declId c) (Command.declValSimple 1)))
+  (comment @3:11 "-- trailing")
+  (Command.declaration (Command.declModifiers [(Command.docComment "doc")]) (Command.definition (Command.declId d) (Command.declValSimple 2))))

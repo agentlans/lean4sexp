@@ -1,0 +1,2 @@
+(module "02_def.lean"
+  (Command.declaration (Command.definition (Command.declId add) (Command.optDeclSig [(Term.explicitBinder [a b] [Nat])] [(Term.typeSpec Nat)]) (Command.declValSimple (term_+_ a b)))))

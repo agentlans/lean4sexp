@@ -1,0 +1,4 @@
+(module "01_import_namespace.lean"
+  (Module.header [(Module.import Init)])
+  (Command.namespace A.B)
+  (Command.end [A.B]))

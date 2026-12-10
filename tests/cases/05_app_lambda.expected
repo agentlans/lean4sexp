@@ -1,0 +1,2 @@
+(module "05_app_lambda.lean"
+  (Command.declaration (Command.definition (Command.declId k) (Command.declValSimple (Term.app List.map [(Term.paren (Term.fun (Term.basicFun [x] (term_+_ x 1)))) (|term[_]| [1 2 3])])))))

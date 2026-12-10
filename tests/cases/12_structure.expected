@@ -1,0 +1,3 @@
+(module "12_structure.lean"
+  (Command.declaration (Command.structure (Command.structureTk) (Command.declId P) [:where (Command.structFields [(Command.structSimpleBinder x (Command.optDeclSig [(Term.typeSpec Nat)])) (Command.structSimpleBinder y (Command.optDeclSig [(Term.typeSpec Nat)]) [(Term.binderDefault 0)])])]))
+  (Command.declaration (Command.definition (Command.declId q) (Command.optDeclSig [(Term.typeSpec P)]) (Command.declValSimple (Term.structInst (Term.structInstFields [(Term.structInstField (Term.structInstLVal x) [(Term.structInstFieldDef 1)])]))))))

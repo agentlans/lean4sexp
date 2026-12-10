@@ -1,0 +1,2 @@
+(module "03_theorem_by.lean"
+  (Command.declaration (Command.theorem (Command.declId t) (Command.declSig [(Term.explicitBinder [p] [(Term.prop)]) (Term.explicitBinder [hp] [p])] (Term.typeSpec (term_∧_ p p))) (Command.declValSimple (Term.byTactic (Tactic.tacticSeq (Tactic.tacticSeq1Indented [(|Tactic.tactic_<;>_| (Tactic.constructor) (Tactic.exact hp))])))))))

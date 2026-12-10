@@ -1,0 +1,10 @@
+# Same dependencies as AppC, but deliberately never built: used to check the
+# diagnostics for missing compiled artifacts.
+name = "AppD"
+
+[[require]]
+name = "LibB"
+path = "../LibB"
+
+[[lean_lib]]
+name = "AppD"

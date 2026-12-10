@@ -1,0 +1,4 @@
+(module "16_error.lean"
+  (Command.declaration (Command.definition (Command.declId broken) (Command.declValSimple (Term.paren (term_+_ 1 (missing))))))
+  (error @1:18 "unexpected token 'def'; expected term")
+  (Command.declaration (Command.definition (Command.declId ok) (Command.declValSimple 2))))

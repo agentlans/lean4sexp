@@ -1,0 +1,3 @@
+(module "09_notation.lean"
+  (Command.mixfix (Command.infixl) (precedence 65) " ⊕⊕ " Nat.add)
+  (Command.declaration (Command.definition (Command.declId z) (Command.declValSimple (term_⊕⊕_ (term_⊕⊕_ 1 2) 3)))))

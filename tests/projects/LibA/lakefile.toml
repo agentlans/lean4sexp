@@ -1,0 +1,6 @@
+# Leaf library: no dependencies, defines syntax that importers must see.
+name = "LibA"
+defaultTargets = ["LibA"]
+
+[[lean_lib]]
+name = "LibA"

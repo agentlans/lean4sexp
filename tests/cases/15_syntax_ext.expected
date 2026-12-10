@@ -1,0 +1,4 @@
+(module "15_syntax_ext.lean"
+  (Command.syntax [(Syntax.atom "myterm")] term)
+  (Command.macro_rules (Term.matchAlts [(Term.matchAlt [[(Term.quot (termMyterm))]] (Term.quot 42))]))
+  (Command.declaration (Command.definition (Command.declId v) (Command.declValSimple (termMyterm)))))

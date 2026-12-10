@@ -1,0 +1,2 @@
+(module "14_do.lean"
+  (Command.declaration (Command.definition (Command.declId m) (Command.optDeclSig [(Term.typeSpec (Term.app IO [Unit]))]) (Command.declValSimple (Term.do (Term.doSeqIndent [(Term.doSeqItem (Term.doLetArrow (Term.doIdDecl x (Term.doExpr (Term.app pure [1]))))) (Term.doSeqItem (Term.doExpr (Term.app IO.println [(termS!_ (interpolatedStrKind "x = " x ""))])))]))))))

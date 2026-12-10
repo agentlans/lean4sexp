@@ -1,0 +1,2 @@
+(module "13_tactics.lean"
+  (Command.declaration (Command.example (Command.optDeclSig [(Term.explicitBinder [a b] [Nat]) (Term.explicitBinder [h] [(term_=_ a b)])] [(Term.typeSpec (term_=_ b a))]) (Command.declValSimple (Term.byTactic (Tactic.tacticSeq (Tactic.tacticSeq1Indented [(Tactic.rwSeq (Tactic.rwRuleSeq [(Tactic.rwRule [:←] h)])) (Tactic.simp [:only] [[(Tactic.simpLemma Nat.add_comm)]] [(Tactic.location (Tactic.locationWildcard))])])))))))

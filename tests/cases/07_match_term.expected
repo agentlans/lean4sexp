@@ -1,0 +1,2 @@
+(module "07_match_term.lean"
+  (Command.declaration (Command.definition (Command.declId g) (Command.optDeclSig [(Term.explicitBinder [o] [(Term.app Option [Nat])])] [(Term.typeSpec Nat)]) (Command.declValSimple (Term.match [(Term.matchDiscr o)] (Term.matchAlts [(Term.matchAlt [[(Term.app some [n])]] n) (Term.matchAlt [[none]] 0)]))))))

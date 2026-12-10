@@ -1,0 +1,20 @@
+# Middle library: a local path dependency (LibA) and a git dependency
+# (batteries). Its doc comments are parsed as Verso markup (`doc.verso`),
+# an option that changes how the *parser* reads `/-- ... -/`.
+name = "LibB"
+defaultTargets = ["LibB"]
+
+[leanOptions]
+doc.verso = true
+
+[[require]]
+name = "LibA"
+path = "../LibA"
+
+[[require]]
+name = "batteries"
+git = "https://github.com/leanprover-community/batteries"
+rev = "v4.36.0"
+
+[[lean_lib]]
+name = "LibB"

@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Run lean4sexp on files of a Lake project, in that project's environment,
+# with a lean4sexp binary built for the project's toolchain.
+#
+#   scripts/lean4sexp-project [wrapper options] [lean4sexp options] FILE...
+#
+# wrapper options:
+#   --project DIR      Lake workspace root (default: found from the first FILE,
+#                      or the current directory if no FILE is given)
+#   --toolchain TC     override the toolchain (default: DIR/lean-toolchain)
+#   --env              use `lake env lean4sexp --imports=file` (LEAN_PATH based,
+#                      one Lake call for all files: faster for many files, but
+#                      without the package's Lean options/plugins) instead of
+#                      the default `lean4sexp --lake=DIR` (`lake setup-file`
+#                      per file, exact)
+#   --which            print the binary that would be used and exit
+# Everything else (and everything after `--`) is passed to lean4sexp.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+has_lakefile() { [ -f "$1/lakefile.lean" ] || [ -f "$1/lakefile.toml" ]; }
+# Same rule as lean4sexp --lake: nearest directory with a lakefile, but a
+# dependency in WS/.lake/packages/PKG belongs to the workspace WS.
+find_ws() {
+  local d="$1"
+  while :; do
+    if has_lakefile "$d"; then
+      local pkgs dotlake
+      pkgs="$(dirname "$d")"; dotlake="$(dirname "$pkgs")"
+      if [ "$(basename "$pkgs")" = packages ] && [ "$(basename "$dotlake")" = .lake ] &&
+         has_lakefile "$(dirname "$dotlake")"; then
+        dirname "$dotlake"; return 0
+      fi
+      echo "$d"; return 0
+    fi
+    [ "$d" = / ] && return 1
+    d="$(dirname "$d")"
+  done
+}
+
+project="" explicit=0 toolchain="" mode=lake which=0
+args=() files=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --project) project="$2"; explicit=1; shift 2 ;;
+    --project=*) project="${1#*=}"; explicit=1; shift ;;
+    --toolchain) toolchain="$2"; shift 2 ;;
+    --toolchain=*) toolchain="${1#*=}"; shift ;;
+    --env) mode=env; shift ;;
+    --which) which=1; shift ;;
+    -h|--help) usage ;;
+    --) shift; for a in "$@"; do files+=("$a"); done; break ;;
+    -) files+=("-"); shift ;;
+    -*) args+=("$1"); shift ;;
+    *) files+=("$1"); shift ;;
+  esac
+done
+
+# absolute file paths (lean4sexp may run in another directory)
+abs=()
+for f in ${files[@]+"${files[@]}"}; do
+  if [ "$f" = - ]; then abs+=("-"); continue; fi
+  [ -e "$f" ] || { echo "error: no such file: $f" >&2; exit 2; }
+  abs+=("$(realpath "$f")")
+done
+
+if [ -z "$project" ]; then
+  start="$PWD"
+  for f in ${abs[@]+"${abs[@]}"}; do [ "$f" != - ] && { start="$(dirname "$f")"; break; }; done
+  project="$(find_ws "$start")" || {
+    echo "error: $start is not inside a Lake project (no lakefile.lean/lakefile.toml above it); use --project DIR" >&2
+    exit 2; }
+fi
+project="$(realpath "$project")"
+has_lakefile "$project" || { echo "error: $project has no lakefile.lean or lakefile.toml" >&2; exit 2; }
+# Every file must belong to this workspace; a file of another workspace would
+# be parsed in the wrong environment. A file outside any workspace is allowed
+# with an explicit --project (Lake treats it as an external file whose imports
+# are resolved in that workspace).
+for f in ${abs[@]+"${abs[@]}"}; do
+  [ "$f" = - ] && continue
+  ws="$(find_ws "$(dirname "$f")" || true)"
+  [ "$ws" = "$project" ] && continue
+  [ -z "$ws" ] && [ "$explicit" = 1 ] && continue
+  echo "error: $f belongs to the Lake workspace '${ws:-(none)}', not $project; run it separately" >&2
+  exit 2
+done
+
+if [ -z "$toolchain" ]; then
+  [ -f "$project/lean-toolchain" ] || {
+    echo "error: $project has no lean-toolchain file; pass --toolchain TC" >&2; exit 2; }
+  toolchain="$(tr -d '[:space:]' < "$project/lean-toolchain")"
+fi
+
+bin="$("$HERE/lean4sexp-build" "$toolchain")"
+if [ "$which" = 1 ]; then echo "$bin"; exit 0; fi
+
+if [ "$mode" = lake ]; then
+  exec "$bin" --lake="$project" ${args[@]+"${args[@]}"} ${abs[@]+"${abs[@]}"}
+else
+  cd "$project"
+  exec lake env "$bin" --imports=file ${args[@]+"${args[@]}"} ${abs[@]+"${abs[@]}"}
+fi

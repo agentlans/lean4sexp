@@ -1,0 +1,2 @@
+(module "04_inductive.lean"
+  (Command.declaration (Command.inductive (Command.declId Color) [:where] [(Command.ctor red) (Command.ctor green) (Command.ctor rgb (Command.optDeclSig [(Term.explicitBinder [r g b] [Nat])]))])))

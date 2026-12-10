@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Build lean4sexp with a given Lean toolchain and print the path of the binary.
+#
+#   scripts/lean4sexp-build TOOLCHAIN          e.g. leanprover/lean4:v4.37.0-rc2
+#   scripts/lean4sexp-build path/to/lean-toolchain
+#
+# A binary can only read .olean files written by the exact Lean version it was
+# built with, so every target toolchain needs its own build. The repository's
+# own toolchain builds in place (.lake/build/bin/lean4sexp); any other one is
+# built from a copy of the sources in
+#   ${LEAN4SEXP_CACHE:-${XDG_CACHE_HOME:-~/.cache}/lean4sexp}/<toolchain>/
+# Lake rebuilds only when Main.lean, the lakefile or the toolchain changed.
+# Build output goes to stderr; stdout is only the binary path.
+set -euo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ $# -eq 1 ] || { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+tc="$1"
+[ -f "$tc" ] && tc="$(tr -d '[:space:]' < "$tc")"
+# elan accepts `v4.x.y` / `4.x.y` as shorthands for leanprover/lean4:v4.x.y
+case "$tc" in
+  *:*) ;;
+  v[0-9]*) tc="leanprover/lean4:$tc" ;;
+  [0-9]*) tc="leanprover/lean4:v$tc" ;;
+esac
+own="$(tr -d '[:space:]' < "$REPO/lean-toolchain")"
+
+if [ "$tc" = "$own" ]; then
+  dir="$REPO"
+else
+  cache="${LEAN4SEXP_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/lean4sexp}"
+  dir="$cache/$(printf '%s' "$tc" | tr -c 'A-Za-z0-9._-' '_')"
+  mkdir -p "$dir"
+  for f in Main.lean lakefile.toml; do
+    cmp -s "$REPO/$f" "$dir/$f" || cp "$REPO/$f" "$dir/$f"
+  done
+  [ "$(cat "$dir/lean-toolchain" 2>/dev/null)" = "$tc" ] || printf '%s\n' "$tc" > "$dir/lean-toolchain"
+fi
+
+# `lake` is the elan proxy: run inside $dir it uses $dir/lean-toolchain
+# (elan downloads the toolchain if it is not installed yet).
+if ! (cd "$dir" && lake --quiet build lean4sexp >&2); then
+  echo "error: building lean4sexp with $tc failed (in $dir)." >&2
+  echo "Main.lean uses Lean's internal parser/import API, which changes between releases;" >&2
+  echo "see LEAN_PROJECT_EXECUTION_GUIDE.md, 'Supported toolchains'." >&2
+  exit 1
+fi
+echo "$dir/.lake/build/bin/lean4sexp"
