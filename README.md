@@ -69,7 +69,8 @@ with their own dependencies), see
 
 ```bash
 curl https://elan.lean-lang.org/elan-init.sh -sSf | sh   # only if elan is not installed
-cd Lean4Parser
+git clone https://github.com/agentlans/lean4sexp.git
+cd lean4sexp
 lake build                                               # produces .lake/build/bin/lean4sexp
 tests/run_tests.sh                                       # expected: passed: 28, failed: 0
 ```
@@ -131,10 +132,10 @@ modes); `LEAN4SEXP_LAKE`, the `lake` executable used by `--lake` (default `lake`
 .lake/build/bin/lean4sexp --cst --pos MyFile.lean > MyFile.sexp
 
 # a file of a Lake project with the same toolchain (v4.36.0), via LEAN_PATH
-cd ~/my-project && lake env ~/Lean4Parser/.lake/build/bin/lean4sexp --imports=file Foo.lean
+cd ~/my-project && lake env ~/lean4sexp/.lake/build/bin/lean4sexp --imports=file Foo.lean
 
 # a file of any Lake project, any supported toolchain (see section 6)
-~/Lean4Parser/scripts/lean4sexp-project ~/mathlib4/Mathlib/Order/Basic.lean
+~/lean4sexp/scripts/lean4sexp-project ~/mathlib4/Mathlib/Order/Basic.lean
 ```
 
 ## 4. Output format
