@@ -51,6 +51,9 @@ has out "(termPaint!_ (colorRed))"              # syntax category of LibA
 has out "(LibA.tripleBang 2)"                   # @[term_parser] def of LibA (interpreter)
 has out "(Batteries.Tactic.command#printOpaques_ AppC.f)"  # batteries command (git, transitive)
 has out "(term_⊠_ 2 3)"                         # notation of the same package (AppC.Main)
+"$BIN" --lake --compact --no-comments AppC/Main.lean AppC/Extra.lean > "$OUT/built" 2>/dev/null
+expect 0 "--from-source (imports read from source, not from .olean files)" -- "$BIN" --lake --from-source --compact --no-comments AppC/Main.lean AppC/Extra.lean
+if cmp -s "$OUT/out" "$OUT/built"; then ok "  same output as with the built imports"; else bad "  output differs from the built imports"; fi
 expect 0 "--print-env shows the project" -- "$BIN" --print-env --lake AppC/Main.lean
 has out "Lake workspace $HERE/AppC"
 has out "matches this binary"
@@ -89,7 +92,11 @@ has out "(term‖_‖₂ 1)"
 echo "== missing build artifacts (AppD, never built)"
 cd "$HERE/AppD"
 rm -rf .lake/packages/batteries/.lake         # undo a previous --build-deps run
-expect 2 "--lake (no build): diagnostic" -- "$BIN" --lake AppD.lean
+expect 0 "--lake (no build): imports read from source" -- "$BIN" --lake --compact AppD.lean
+has out "(term‖_‖₂ 1)"
+has err "reading them from source"
+if [ -d .lake/packages/batteries/.lake/build ]; then bad "  batteries was built"; else ok "  nothing was built"; fi
+expect 2 "--lake --no-source: diagnostic" -- "$BIN" --lake --no-source AppD.lean
 has err "lake setup-file\` failed"
 has err "--build-deps"
 expect 0 "--lake --build-deps builds the missing imports" -- "$BIN" --lake --build-deps --compact AppD.lean

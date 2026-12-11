@@ -13,6 +13,9 @@ Strategy
     language server does, and the target toolchain is checked against the one
     this binary was built with (`.olean` files are version specific).
     See LEAN_PROJECT_EXECUTION_GUIDE.md.
+  * Imports that are not built are read from source instead of being compiled:
+    only their parser-affecting commands are run (see "Imports read from
+    source"), so parsing a project never requires building it.
   * Commands are parsed one at a time with `Lean.Parser.parseCommand`, which is
     what the Lean frontend itself uses.
   * Commands that change the parser state (`notation`, `infix`, `syntax`,
@@ -183,6 +186,11 @@ structure Config where
   setupJson  : Option String := none
   /-- Let `lake setup-file` build missing/outdated imports. -/
   buildDeps  : Bool := false
+  /-- Read every non-core import from source, even when an up-to-date `.olean`
+  exists (`--from-source`). -/
+  fromSource : Bool := false
+  /-- Never read imports from source; require `.olean` files (`--no-source`). -/
+  noSource   : Bool := false
   /-- On import failure, continue with an empty environment (old behaviour). -/
   fallback   : Bool := false
   printEnv   : Bool := false
@@ -378,6 +386,19 @@ partial def affectsParser (extra : Array SyntaxNodeKind) (cmd : Syntax) : Bool :
   parserAffecting.contains cmd.getKind || extra.contains cmd.getKind ||
   (cmd.isOfKind ``Parser.Command.in && affectsParser extra cmd[2])
 
+/-- Does the syntax contain an attribute `*_parser` (e.g. `@[term_parser]`)? -/
+partial def hasParserAttr : Syntax → Bool
+  | .ident _ _ n _ => n.toString.endsWith "_parser"
+  | .atom _ v => v.endsWith "_parser"
+  | .node _ _ args => args.any hasParserAttr
+  | .missing => false
+
+/-- A declaration registered as a parser (`@[term_parser] def ...`). Elaborated
+only in modules that are read from source: importers of the module use the
+parser, as with a compiled module. -/
+def isParserDecl (cmd : Syntax) : Bool :=
+  cmd.isOfKind ``Parser.Command.declaration && hasParserAttr cmd[0][1]
+
 def elabCmd (inputCtx : Parser.InputContext) (cmd : Syntax) (s : Command.State) : IO Command.State := do
   let ctx : Command.Context := {
     cmdPos := cmd.getPos?.getD 0, fileName := inputCtx.fileName,
@@ -409,6 +430,22 @@ This section decides which environment a file is parsed in. It uses the
 information the Lean frontend itself would use when compiling the file in its
 project, and it fails loudly rather than parse in the wrong environment. -/
 
+/-- Where the modules of a workspace are found when imports are read from
+source: compiled modules (`LEAN_PATH`) and sources (`LEAN_SRC_PATH`). -/
+structure SourcePaths where
+  /-- the toolchain's `lib/lean` (`Init`, `Std`, `Lean`, `Lake`: always compiled) -/
+  coreDir   : System.FilePath
+  leanPath  : Array System.FilePath := #[]
+  srcPath   : Array System.FilePath := #[]
+  /-- use sources even when an up-to-date `.olean` exists -/
+  force     : Bool := false
+  deriving BEq
+
+/-- How an imported module is loaded. -/
+inductive ModKind where
+  | olean
+  | source (path : System.FilePath) (imports : Array Import)
+
 /-- Everything needed to build the parser environment of one file. -/
 structure FileSetup where
   imports    : Array Import
@@ -425,6 +462,8 @@ structure FileSetup where
   opts       : Options := {}
   /-- where `arts` come from; part of the environment cache key -/
   origin     : String := ""
+  /-- read non-core imports from source where no up-to-date `.olean` exists -/
+  srcPaths?  : Option SourcePaths := none
 
 /-- A Lake workspace whose toolchain was checked against this binary. -/
 structure Project where
@@ -445,6 +484,12 @@ structure RunState where
   plugins  : Array String := #[]
   /-- Lean installation whose core library is on the module search path -/
   sysroot? : Option System.FilePath := none
+  /-- `lake env` search paths of each workspace (source imports) -/
+  wsPaths  : Array (System.FilePath × SourcePaths) := #[]
+  /-- resolved modules (source imports), per `SourcePaths` -/
+  modKinds : Array (SourcePaths × Std.HashMap Name ModKind) := #[]
+  /-- workspaces for which the source-import note was printed -/
+  noted    : Array System.FilePath := #[]
 
 def ownVersion : String :=
   s!"Lean {Lean.versionString} (toolchain {Lean.toolchain}, githash {Lean.githash})"
@@ -616,6 +661,163 @@ def useSysroot (st : RunState) (sysroot : System.FilePath) (isolated : Bool) : I
   else initSearchPath sysroot
   return { st with sysroot? := some sysroot }
 
+/-! ## Imports read from source
+
+When the `.olean` files of a file's imports are not built, the imports are
+read at the syntax level instead of being compiled: each imported module's
+source is parsed and only its parser-affecting commands are run (the same
+commands as in the file itself, plus `@[term_parser] def`-style declarations).
+Nothing is type checked, compiled or written to disk. Modules of the Lean
+toolchain (`Init`, `Std`, `Lean`, `Lake`) always come from its `.olean` files,
+and so do other modules whose `.olean` is up to date (newer than its source,
+and the same holds for all of its imports), unless `--from-source` is given. -/
+
+def splitPath (s : String) : Array System.FilePath :=
+  (s.splitOn System.SearchPath.separator.toString).filter (!·.isEmpty) |>.toArray.map (⟨·⟩)
+
+/-- The search paths `lake env` sets up for the workspace `root`. This loads
+the workspace (and may clone missing dependencies) but builds nothing. -/
+def lakeEnvPaths (cfg : Config) (proj : Project) : IO SourcePaths := do
+  let out ← runProc proj.lake #["env", "env"] proj.root foreignEnv
+  if out.exitCode != 0 then
+    throw <| IO.userError s!"`lake env` failed in {proj.root} (exit {out.exitCode}):\n\
+      {out.stderr.trimAscii}"
+  let mut leanPath := #[]
+  let mut srcPath := #[]
+  for l in out.stdout.splitOn "\n" do
+    if l.startsWith "LEAN_PATH=" then leanPath := splitPath (l.drop 10).toString
+    if l.startsWith "LEAN_SRC_PATH=" then srcPath := splitPath (l.drop 14).toString
+  let mut abs := #[]
+  for d in srcPath do
+    abs := abs.push (if d.isAbsolute then d else proj.root / d)
+  return { coreDir := proj.sysroot / "lib" / "lean", leanPath, srcPath := abs,
+           force := cfg.fromSource }
+
+def findModFile (dirs : Array System.FilePath) (mod : Name) (ext : String) :
+    IO (Option System.FilePath) :=
+  dirs.findSomeM? fun d => do
+    let p := modToFilePath d mod ext
+    return if ← p.pathExists then some p else none
+
+/-- Modification time in nanoseconds. -/
+def mtime (p : System.FilePath) : IO Int := do
+  let t := (← p.metadata).modified
+  return t.sec * 1000000000 + t.nsec.toNat
+
+def readHeaderImports (path : System.FilePath) : IO (Array Import) := do
+  let input ← IO.FS.readFile path
+  let (header, _, _) ← Parser.parseHeader (Parser.mkInputContext input path.toString)
+  return headerToImports header
+
+/-- Decide for `mod` and all of its transitive imports whether they are loaded
+from an `.olean` file or read from source. Returns whether `mod` uses its
+`.olean` file. -/
+partial def resolveMod (sp : SourcePaths) (mod : Name) (visiting : List Name) :
+    StateT (Std.HashMap Name ModKind) IO Bool := do
+  if let some k := (← get)[mod]? then
+    return k matches .olean
+  if visiting.contains mod then
+    throw <| IO.userError s!"import cycle: {(mod :: visiting).reverse}"
+  if ← (modToFilePath sp.coreDir mod "olean").pathExists then
+    modify (·.insert mod .olean); return true
+  let olean? ← findModFile sp.leanPath mod "olean"
+  match ← findModFile sp.srcPath mod "lean" with
+  | none =>
+    if olean?.isSome then
+      modify (·.insert mod .olean); return true
+    throw <| IO.userError s!"unknown module '{mod}': neither its source (LEAN_SRC_PATH: \
+      {sp.srcPath.toList}) nor a compiled .olean (LEAN_PATH) was found"
+  | some src =>
+    let imports ← readHeaderImports src
+    let mut importsOk := true
+    for i in imports do
+      importsOk := (← resolveMod sp i.module (mod :: visiting)) && importsOk
+    let useOlean ← match olean? with
+      | some o => pure (!sp.force && importsOk && (← mtime o) >= (← mtime src))
+      | none => pure false
+    modify (·.insert mod (if useOlean then .olean else .source src imports))
+    return useOlean
+
+/-- The compiled modules to import and the modules to read from source (in
+dependency order) for a file with the given imports. -/
+partial def importPlan (kinds : Std.HashMap Name ModKind) (imports : Array Import) :
+    Array Import × Array (Name × System.FilePath) := Id.run do
+  let mut oleans : Array Import := #[]
+  let mut sources : Array (Name × System.FilePath) := #[]
+  let mut done : NameSet := {}
+  -- iterative post-order DFS: (module, its imports already visited?)
+  let mut stack : List (Name × Bool) := imports.toList.reverse.map (·.module, false)
+  while true do
+    match stack with
+    | [] => break
+    | (m, expanded) :: rest =>
+      stack := rest
+      if done.contains m then continue
+      match kinds[m]? with
+      | some (.source p imps) =>
+        if expanded then
+          done := done.insert m
+          sources := sources.push (m, p)
+        else
+          stack := (imps.toList.map (·.module, false)) ++ (m, true) :: stack
+      | _ =>
+        done := done.insert m
+        oleans := oleans.push { module := m }
+  return (oleans, sources)
+
+def popScopesIO (inputCtx : Parser.InputContext) (n : Nat) (s : Command.State) :
+    IO Command.State := do
+  let ctx : Command.Context := {
+    fileName := inputCtx.fileName, fileMap := inputCtx.fileMap, snap? := none, cancelTk? := none }
+  let act : Command.CommandElabM Unit := do for _ in [0:n] do Lean.popScope
+  match ← (act.run ctx |>.run s).toIO' with
+  | .ok ((), s') => return s'
+  | .error _ => return s
+
+/-- Read the module `mod` from source into `env`: run its parser-affecting
+commands. -/
+def replayModule (cfg : Config) (env : Environment) (mod : Name) (path : System.FilePath) :
+    IO Environment := do
+  let input ← IO.FS.readFile path
+  let inputCtx := Parser.mkInputContext input path.toString
+  let (_, parserState, _) ← Parser.parseHeader inputCtx
+  -- names of auxiliary declarations (`macro`, `syntax`) are derived from it
+  let env := env.setMainModule mod
+  let mut s := Command.mkState env {} (({} : Options).setBool `quotPrecheck false)
+  let mut pstate := parserState
+  let mut nErr := 0
+  repeat
+    let scope := s.scopes.head!
+    let pmctx : Parser.ParserModuleContext := {
+      env := s.env, options := scope.opts,
+      currNamespace := scope.currNamespace, openDecls := scope.openDecls }
+    let (cmd, ps, msgs) := Parser.parseCommand inputCtx pmctx pstate {}
+    pstate := ps
+    nErr := nErr + msgs.toList.length
+    if Parser.isTerminalCommand cmd then break
+    if affectsParser cfg.extCmds cmd || isParserDecl cmd then
+      let before := s.messages.toList.length
+      s ← elabCmd inputCtx cmd s
+      if cfg.verbose then
+        for m in s.messages.toList.drop before do
+          if m.severity == .error then IO.eprintln s!"[src] {← m.toString}"
+  -- namespaces/sections left open at the end of the module are closed, so that
+  -- `local` notation and `open` do not leak into the importer
+  s ← popScopesIO inputCtx (s.scopes.length - 1) s
+  if cfg.verbose then
+    IO.eprintln s!"[src] {mod}: read from {path}{if nErr > 0 then s!" ({nErr} parse errors)" else ""}"
+  return s.env
+
+/-- The module name of `file`, if it lies in one of the source directories. -/
+def moduleNameIn (srcPath : Array System.FilePath) (file : System.FilePath) : IO Name := do
+  for d in srcPath do
+    try
+      let d ← IO.FS.realPath d
+      if file.toString.startsWith (d.toString ++ System.FilePath.pathSeparator.toString) then
+        return ← moduleNameOfFileName file d
+    catch _ => pure ()
+  return `_unknown
+
 def fileSetup (cfg : Config) (path : String) (header : Elab.HeaderSyntax) (st : RunState) :
     IO (FileSetup × RunState) := do
   let fileImports := headerToImports header
@@ -635,8 +837,28 @@ def fileSetup (cfg : Config) (path : String) (header : Elab.HeaderSyntax) (st : 
         let p ← openProject cfg root
         pure (p, { st with projects := st.projects.push p })
     let st ← useSysroot st proj.sysroot (isolated := true)
-    let ms ← lakeSetupFile cfg proj file
-    return (fromModuleSetup ms header root.toString, st)
+    unless cfg.fromSource do
+      try
+        let ms ← lakeSetupFile cfg proj file
+        return (fromModuleSetup ms header root.toString, st)
+      catch e =>
+        if cfg.noSource || cfg.buildDeps then throw e
+        if cfg.verbose then IO.eprintln s!"[lake] {e}"
+    -- the imports are not built (or --from-source): read them from source
+    let (sp, st) ← match st.wsPaths.find? (·.1 == root) with
+      | some (_, sp) => pure (sp, st)
+      | none => do
+        let sp ← lakeEnvPaths cfg proj
+        pure (sp, { st with wsPaths := st.wsPaths.push (root, sp) })
+    let st ← if cfg.fromSource || st.noted.contains root then pure st else do
+      IO.eprintln s!"note: the imports of {path} are not built in {root} (`lake setup-file \
+        --no-build` failed); reading them from source at the syntax level instead (nothing is \
+        built). Package options, plugins and `initialize`-registered syntax are not available \
+        this way; build the project for exact results, or pass --no-source to require it."
+      pure { st with noted := st.noted.push root }
+    return ({ imports := fileImports, isModule := header.isModule,
+              mainModule := ← moduleNameIn sp.srcPath file,
+              origin := s!"src:{root}", srcPaths? := some sp }, st)
   if let some j := cfg.setupJson then
     return (fromModuleSetup (← ModuleSetup.load j) header j, st)
   match cfg.imports with
@@ -649,7 +871,50 @@ def fileSetup (cfg : Config) (path : String) (header : Elab.HeaderSyntax) (st : 
         full fidelity."
     let imports := if fileImports.any (·.module == `Init) then #[{ module := `Init }] else #[]
     return ({ imports }, st)
-  | .file => return ({ imports := fileImports, isModule := header.isModule }, st)
+  | .file =>
+    let srcPath := splitPath ((← IO.getEnv "LEAN_SRC_PATH").getD "")
+    if cfg.noSource || (srcPath.isEmpty && !cfg.fromSource) then
+      return ({ imports := fileImports, isModule := header.isModule }, st)
+    -- `lake env` sets LEAN_SRC_PATH: imports without an up-to-date `.olean`
+    -- are read from source
+    let some sysroot := st.sysroot?
+      | throw <| IO.userError "no Lean installation for --imports=file"
+    let sp : SourcePaths := {
+      coreDir := sysroot / "lib" / "lean", force := cfg.fromSource, srcPath,
+      leanPath := splitPath ((← IO.getEnv "LEAN_PATH").getD "") }
+    let file ← if path == "-" then pure ⟨path⟩ else IO.FS.realPath path
+    return ({ imports := fileImports, isModule := header.isModule,
+              mainModule := ← moduleNameIn sp.srcPath file,
+              origin := "src", srcPaths? := some sp }, st)
+
+/-- The environment of a file whose non-core imports may be read from source
+(see "Imports read from source"). -/
+unsafe def loadSourceEnv (cfg : Config) (fs : FileSetup) (sp : SourcePaths) (st : RunState) :
+    IO (Environment × RunState) := do
+  let kinds := (st.modKinds.find? (·.1 == sp)).map (·.2) |>.getD {}
+  let (_, kinds) ← (fs.imports.forM fun i => discard <| resolveMod sp i.module []).run kinds
+  let st := { st with modKinds := (st.modKinds.filter (·.1 != sp)).push (sp, kinds) }
+  let (oleans, sources) := importPlan kinds fs.imports
+  if cfg.verbose then
+    IO.eprintln s!"[src] compiled imports: {oleans.toList.map (·.module)}; \
+      read from source: {sources.toList.map (·.1)}"
+  -- compiled modules: the toolchain's and the up-to-date ones on LEAN_PATH
+  let saved ← searchPathRef.get
+  searchPathRef.set (#[sp.coreDir] ++ sp.leanPath).toList
+  let env ← try
+      enableInitializersExecution
+      -- `.private`: everything the modules define is visible, as for a non-`module` file
+      if oleans.isEmpty then mkEmptyEnvironment
+      else importModules oleans fs.opts (loadExts := true) (level := .private)
+    catch e =>
+      searchPathRef.set saved
+      throw <| IO.userError s!"could not import {oleans.toList.map (·.module)}: {e}\
+        {importHint (toString e)}"
+  searchPathRef.set saved
+  let mut env := env
+  for (m, p) in sources do
+    env ← replayModule cfg env m p
+  return (env.setMainModule fs.mainModule, st)
 
 unsafe def loadEnv (cfg : Config) (fs : FileSetup) (st : RunState) : IO (Environment × RunState) := do
   let key := (fs.imports, fs.isModule, fs.origin)
@@ -665,6 +930,9 @@ unsafe def loadEnv (cfg : Config) (fs : FileSetup) (st : RunState) : IO (Environ
     | some ms => ms.plugins.filter fun p => !st.plugins.contains (reprStr p)
     | none => #[]
   st := { st with plugins := st.plugins ++ plugins.map reprStr }
+  if let some sp := fs.srcPaths? then
+    let (env, st') ← loadSourceEnv cfg fs sp st
+    return (env, { st' with cache := some ⟨key, env⟩ })
   let env ← if fs.imports.isEmpty then mkEmptyEnvironment else
     -- same import level as `Lean.Elab.processHeaderCore` outside the server
     let level := if fs.isModule then OLeanLevel.exported else .private
@@ -779,8 +1047,14 @@ options:
                     dependencies, plugins, Lean options). DIR is the workspace
                     root; default: found from each file's location. Checks that
                     the project's toolchain is the one this binary was built with.
+                    If the file's imports are not built, they are read from
+                    source instead (see --no-source); nothing is built.
   --build-deps      with --lake: let Lake build missing/outdated imports
-                    (default: --no-build, fail with a diagnostic instead)
+                    (default: --no-build; unbuilt imports are read from source)
+  --from-source     --lake / --imports=file: read every import outside the Lean
+                    toolchain from source (only its notation/syntax/macro/open/
+                    namespace commands are run), even if an up-to-date .olean exists
+  --no-source       never read imports from source; fail if they are not built
   --setup=FILE      use a module setup JSON file (output of `lake setup-file`)
   --import-fallback if the imports cannot be loaded, warn and continue with the
                     built-in parsers only (default: error, exit status 2)
@@ -825,6 +1099,8 @@ def parseArgs : List String → Config → Except String Config
     | "--imports=file" => next { c with imports := .file }
     | "--lake" => next { c with lake := some "" }
     | "--build-deps" => next { c with buildDeps := true }
+    | "--from-source" => next { c with fromSource := true }
+    | "--no-source" => next { c with noSource := true }
     | "--import-fallback" => next { c with fallback := true }
     | "--print-env" => next { c with printEnv := true }
     | _ =>
@@ -868,7 +1144,12 @@ def printEnv (cfg : Config) : IO Unit := do
       IO.println s!"{f}: Lake workspace {root}"
       let p ← openProject cfg root
       IO.println s!"  toolchain {p.toolchain}, sysroot {p.sysroot}: matches this binary"
-      let ms ← lakeSetupFile cfg p (← IO.FS.realPath f)
+      let ms ← try lakeSetupFile cfg p (← IO.FS.realPath f)
+        catch e =>
+          if cfg.noSource || cfg.buildDeps then throw e
+          IO.println s!"  imports not built (`lake setup-file --no-build` failed): they would be \
+            read from source"
+          continue
       IO.println s!"  module {ms.name}, module system: {ms.isModule}, \
         {ms.importArts.toList.length} transitive imports resolved by Lake, \
         {ms.dynlibs.size} dynlibs, {ms.plugins.size} plugins"

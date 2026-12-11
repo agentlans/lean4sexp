@@ -49,7 +49,9 @@ Paths such as `~/mathlib4` and `~/myproj` are examples; replace them with your o
    cd /path/to/lean4sexp && lake build                        # [any]
    ```
 
-2. Build the target project, so that its compiled `.olean` files exist (details in section 5):
+2. Optional: build the target project, or download its compiled `.olean` files (details in
+   section 5). **This is not required.** Imports that are not built are read from source at
+   the syntax level, so nothing is compiled. A build makes parsing faster and exact:
 
    ```bash
    cd ~/mathlib4 && lake exe cache get                          # [project] Mathlib or Mathlib-based
@@ -92,7 +94,7 @@ elaborates the file's first command:
 |---|---|---|
 | A lean4sexp binary built with **exactly** the project's Lean version | Essential, unless nothing is imported | `scripts/lean4sexp-build` (section 3) |
 | `Init`/`Std`/`Lean` `.olean` files of that Lean version | Essential | The toolchain (`$(lean --print-prefix)/lib/lean`) |
-| `.olean` files of every transitively imported module of the project and its dependencies | Essential when the file imports them | A Lake build (`lake build`, `lake exe cache get`) |
+| `.olean` files of every transitively imported module of the project and its dependencies | **Optional.** Without them, the modules are read from source at the syntax level (section 12.1) | A Lake build (`lake build`, `lake exe cache get`) |
 | The location of each of those `.olean` files | Essential | Lake: `lake setup-file` (exact) or `LEAN_PATH` from `lake env` |
 | Whether the file uses the module system (`module` header), and the import level | Essential for `module` files (e.g. Mathlib) | The file header and `lake setup-file` |
 | Package Lean options (`leanOptions`) | Conditional: only options the parser reads matter (e.g. `doc.verso`) | `lake setup-file` |
@@ -100,7 +102,8 @@ elaborates the file's first command:
 | Running the `initialize` code of imported modules | Essential for parsers registered by `@[…_parser] def`, for `register_option`, … | lean4sexp (`enableInitializersExecution`; the interpreter is linked in) |
 | Running in-file `notation`/`syntax`/`macro`/`open`/`namespace`/… commands | Essential for in-file notation | lean4sexp (section 12) |
 | Elaborating definitions, proofs and instances | **Not needed** | Not done |
-| Source files of dependencies, `LEAN_SRC_PATH`, `.ilean` files | **Not needed** (only `.olean` files are read) | — |
+| Source files of dependencies (`LEAN_SRC_PATH`) | Needed for imports that are not built | `lake env` (Lake clones the dependencies) |
+| `.ilean` files | **Not needed** | — |
 | A C compiler, `.c`/`.o` files, the project's executables | **Not needed** | — |
 
 Parsing a file's **source text** is cheap. Its **environment** is not: it is the compiled state of
@@ -217,8 +220,14 @@ matching binary. `--toolchain TC` overrides the file.
 
 ## 5. Preparing (building) the target project
 
-lean4sexp **does not build the target's dependencies** unless you pass `--build-deps`. Build
-them with Lake, in the project:
+lean4sexp **never builds the target** unless you pass `--build-deps`, and a build is **not
+required**. If the imports of a file are not built (or are out of date), lean4sexp reads them
+from source at the syntax level (section 12.1). The project only has to be loadable by Lake:
+`lake env` must work, so git dependencies are cloned, but nothing is compiled.
+
+Building is still worthwhile when you parse many files, or need the details that only compiled
+modules provide (package options, plugins, `initialize`-registered syntax, `elab`-defined
+commands such as `notation3`). Build with Lake, in the project:
 
 ```bash
 # Mathlib, or a project that depends on Mathlib: download prebuilt .olean files
@@ -234,9 +243,14 @@ lake build Myproj.Foo         # alternative: builds one module and its imports o
 
 Things to know:
 
-* **Imports from the same project must be built too.** If `Myproj/B.lean` imports
-  `Myproj/A.lean`, `A` must be built. The file being parsed does not need to be built, or even
-  compile: only its imports must be built.
+* **Partial builds are fine.** A module whose `.olean` is up to date (newer than its source, and
+  the same holds for all of its imports) is loaded from the `.olean` file; the others are read
+  from source. For example, after `lake exe cache get`, Mathlib is loaded compiled and the
+  project's own unbuilt modules are read from source. The file being parsed never needs to be
+  built, or even compile.
+* **`--no-source`** restores the strict behaviour: fail with a diagnostic if the imports are not
+  built. **`--from-source`** reads every import outside the Lean toolchain from source, even if
+  it is built.
 * **`--lake --build-deps`** asks Lake to build exactly the imports of each parsed file (the same
   request an editor makes when it opens a file). This can take a long time if nothing is built
   yet, for example Mathlib without `cache get`.
@@ -474,7 +488,9 @@ explicit list. Tests confirm that a foreign `LEAN_PATH` has no effect.
 | `isModule`, `options`, `dynlibs`, `plugins` | As described in section 2 |
 
 By default Lake would first build missing or outdated imports. lean4sexp passes `--no-build`
-unless you give `--build-deps`, so parsing never starts a long build.
+unless you give `--build-deps`, so parsing never starts a build. If `lake setup-file --no-build`
+fails because something is not built, lean4sexp reads the imports from source instead
+(section 12.1).
 
 To inspect this yourself:
 
@@ -499,10 +515,13 @@ For each file, lean4sexp performs these steps:
 2. **Determine the module setup**, depending on the mode:
    * `--lake[=DIR]`: find the workspace, check its toolchain (section 4), and run
      `lake setup-file --no-build FILE` there. Imports, artifacts, options, plugins and dynlibs
-     come from Lake. The search path is only the toolchain's `lib/lean`.
+     come from Lake. The search path is only the toolchain's `lib/lean`. If this fails because
+     imports are not built, or with `--from-source`, the imports are read from source
+     (section 12.1), with the search paths of `lake env`.
    * `--setup=FILE.json`: the same, read from a file.
    * `--imports=file`: the header's imports, found on `LEAN_PATH` (`lake env`). No options or
-     plugins.
+     plugins. When `LEAN_SRC_PATH` is set (as by `lake env`), imports without an up-to-date
+     `.olean` are read from source (section 12.1).
    * `--imports=init` (default): only `Init`. `--imports=none`: nothing.
 3. **Import.** `Lean.importModules` (with `loadExts := true`) runs at Lean's own import level:
    `exported` for `module` files, otherwise `private`, as in `Lean.Elab.processHeaderCore`.
@@ -541,7 +560,41 @@ How the modes compare:
 | Package options that affect the parser (`doc.verso`) | No | No | Yes |
 | Plugins and dynlibs | No | No | Yes |
 | Toolchain check | Own `Init` only | Lean installation checked | Workspace toolchain checked |
-| Needs the project built | No | Yes | Yes |
+| Needs the project built | No | No (unbuilt imports read from source) | No (unbuilt imports read from source) |
+
+### 12.1 Imports read from source
+
+When the `.olean` files of a file's imports are missing or out of date, lean4sexp does not
+compile anything. It works at the syntax level instead:
+
+1. **Resolve every import.** Modules of the Lean toolchain (`Init`, `Std`, `Lean`, `Lake`) always
+   come from the toolchain's `.olean` files, which ship with Lean. Any other module is looked
+   up on `LEAN_SRC_PATH` (source) and `LEAN_PATH` (compiled), as set by `lake env`. It is loaded
+   compiled if its `.olean` is newer than its source and all of its imports are loaded compiled
+   (never with `--from-source`). Otherwise it is read from source.
+2. **Import the compiled modules** in one `importModules` call (at the `private` level).
+3. **Read the other modules from source**, in dependency order. Each module's commands are
+   parsed and only the parser-affecting ones are run (step 5 above), plus declarations with a
+   `*_parser` attribute (`@[term_parser] def …`). Namespaces and sections left open at the end
+   of a module are closed, so `local` notation and `open` do not leak. Scoped notation is
+   recorded and becomes active on `open NS`, as with compiled modules. Definitions, theorems
+   and proofs are skipped, and nothing is written to disk.
+
+`--verbose` shows which modules are compiled and which are read from source, and reports the
+errors of commands that could not be run (`elab_rules` bodies that refer to skipped
+definitions, for example; they do not affect the parser).
+
+Differences from compiled imports:
+
+* Package options (`leanOptions`), plugins and dynlibs are not applied.
+* Syntax registered by `initialize`, `#eval` or other elaboration-time code in an imported module
+  is missing, and so are custom options (`register_option`).
+* Syntax commands that a library *implements* with `elab` (Mathlib's `notation3`) cannot run
+  when that library itself is read from source, because their elaborators are definitions.
+  Build or download such libraries (`lake exe cache get` for Mathlib); the project's own modules
+  can still be read from source.
+* Every file whose imports differ is set up again. Reading a large dependency tree from source
+  for many files is slower than importing it compiled.
 
 ---
 
@@ -579,7 +632,8 @@ How the modes compare:
 | `the Lean installation … is not the one this binary was built with` | `--imports=file` run under another project's `lake env`, or `lean` on `PATH` is another version | As above. In `init` mode this is only a `note:` and lean4sexp uses its own `Init` |
 | `lean4sexp is running inside the environment of another Lean toolchain …` | `--lake` was started inside `lake env` of a project with a different toolchain; its `LEAN_SYSROOT` and `LD_LIBRARY_PATH` would mix toolchains | Run it outside `lake env` (the wrapper does not need `lake env`) |
 | `failed to read file '….olean', incompatible header` | An `.olean` written by another Lean version, e.g. a stale build after a toolchain change | Rebuild the project (`lake build`) or use a matching binary |
-| `` `lake setup-file` failed … target is out-of-date and needs to be rebuilt `` | Imports are not built or are outdated (`--no-build` is the default) | Run `lake build` in the project (Mathlib-based: `lake exe cache get` first), or pass `--build-deps` |
+| `` `lake setup-file` failed … target is out-of-date and needs to be rebuilt `` (only with `--no-source`) | Imports are not built or are outdated (`--no-build` is the default) | Drop `--no-source` to read them from source, run `lake build` in the project (Mathlib-based: `lake exe cache get` first), or pass `--build-deps` |
+| `note: the imports of FILE are not built …; reading them from source` | Imports are not built; they are read at the syntax level | Nothing, or build the project for exact results (section 12.1) |
 | `unknown module prefix 'X' … No directory 'X' … in the search path` | A module of package X was not found: lean4sexp was not run in the right project, or X is not built | Use `--lake` or run in the project; build X |
 | `object file … of module X does not exist` | The package was found, but this module is not built | Run `lake build X` in the project |
 | ``cannot import non-`module` X from `module` `` | The file breaks module-system rules; Lean reports the same error | Fix the file; it would not compile either |
@@ -627,9 +681,9 @@ elan show                      # [any] installed toolchains and the active overr
 
 * **Exact toolchain match.** One binary is needed per Lean version. Building for a new version
   can fail if Lean's internal API changed.
-* **The target must be built.** lean4sexp does not elaborate dependencies itself. Without `.olean`
-  files only `--imports=init` and `--imports=none` are possible, with the fidelity limits listed
-  in [`README.md`](README.md#7-limitations).
+* **Unbuilt imports are read at the syntax level.** lean4sexp does not elaborate dependencies.
+  Without `.olean` files, imports are read from source with the differences listed in
+  section 12.1. Build the project for exact results.
 * **Lake must be able to load the workspace.** A broken lakefile, missing network access for
   dependencies that are not fetched yet, or an unsupported Lake version makes `--lake` fail.
   `--imports=file` under a working `lake env` is the alternative.
