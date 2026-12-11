@@ -382,7 +382,7 @@ def elabCmd (inputCtx : Parser.InputContext) (cmd : Syntax) (s : Command.State) 
   let ctx : Command.Context := {
     cmdPos := cmd.getPos?.getD 0, fileName := inputCtx.fileName,
     fileMap := inputCtx.fileMap, snap? := none, cancelTk? := none }
-  match ← (Command.elabCommandTopLevel cmd ctx |>.run s).toIO' with
+  match ← ((Command.elabCommandTopLevel cmd).run ctx |>.run s).toIO' with
   | .ok ((), s') => return s'
   | .error _ => return s
 
