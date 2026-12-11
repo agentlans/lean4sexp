@@ -113,6 +113,7 @@ lean4sexp [options] FILE.lean...      ('-' reads stdin)
 | `--strict` | print sequences as `(list …)` instead of `[…]` |
 | `--compact` | print one line per top-level item |
 | `--width=N` | pretty-printer line width (default 100) |
+| `--jobs=N` | parse up to `N` files at a time (default 8), each in its own process. With `--lake`, `--imports=file` or `--setup`, several files are always parsed in separate processes, since Lean never frees an imported environment and memory would otherwise grow with every file; `--jobs=1` runs them one after another. In the other modes, files share one process unless `N` > 1 |
 | `--time` | print timings to stderr |
 | `--verbose` | print messages from in-file syntax commands, Lake's output, and the environment used |
 | `-h`, `--help` | show the help text |

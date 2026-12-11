@@ -442,7 +442,7 @@ only finds the workspace root: the nearest directory with a lakefile, except ins
 
 | Variable | Set by | Used by lean4sexp | Meaning |
 |---|---|---|---|
-| `LEAN_PATH` | `lake env` | `--imports=file`, `--setup`; ignored by `--lake` | `:`-separated directories searched for `A/B/C.olean`, one per package (`PKG/.lake/build/lib/lean`). The toolchain's `lib/lean` is always added |
+| `LEAN_PATH` | `lake env` | `--imports=file`, `--setup`; ignored by `--lake`, which asks `lake env` for the workspace's own | `:`-separated directories searched for `A/B/C.olean`, one per package (`PKG/.lake/build/lib/lean`). The toolchain's `lib/lean` is always added |
 | `LEAN_SYSROOT` | `lake env` | All modes except `--lake` | The Lean installation, for `Init`, `Lean` and `Std` |
 | `LEAN_SRC_PATH` | `lake env` | No | Source directories (used by editors) |
 | `LAKE`, `LAKE_HOME`, `LEAN`, `ELAN_TOOLCHAIN`, `LEAN_GITHASH`, `LEAN_AR`, `LEAN_CC` | `lake env`, elan | No. `--lake` removes the toolchain-selecting ones before it runs `elan`, `lean` and `lake` | |
@@ -463,9 +463,14 @@ but not:
 * the workspace boundary: a `LEAN_PATH` left over from another project's `lake env` silently
   points to *that* project's `.olean` files.
 
-For these reasons, `--lake` uses `lake setup-file` and **ignores `LEAN_PATH`**. Its module search
-path contains only the toolchain's own `lib/lean`; every other `.olean` comes from Lake's
-explicit list. Tests confirm that a foreign `LEAN_PATH` has no effect.
+For these reasons, `--lake` uses `lake setup-file` and **ignores the `LEAN_PATH` it is run
+with**. The `.olean` files come from Lake's explicit list. Behind that list, the module search
+path is the toolchain's own `lib/lean` plus the target workspace's own `LEAN_PATH`, which
+`lake env` reports when it runs in that workspace with the variables above removed. Lake itself
+uses the same search path in `lake build`. Some Lake versions (seen with v4.28 and Mathlib) leave
+out modules that are needed only for compiled code, such as private imports below a
+`meta import`. Without this fallback, every Mathlib file failed with `unknown module prefix
+'ImportGraph'`. Tests confirm that a foreign `LEAN_PATH` has no effect.
 
 ---
 
